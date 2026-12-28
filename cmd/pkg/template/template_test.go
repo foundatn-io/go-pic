@@ -2,7 +2,9 @@ package template
 
 import (
 	"bytes"
+	"go/format"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -110,4 +112,51 @@ func TestCopybookTemplate_Execute(t *testing.T) {
 	require.Contains(t, out, "FIELDA uint")
 	require.Contains(t, out, "type GRP struct")
 	require.Contains(t, out, "FIELDB string")
+}
+
+func TestCopybookTemplate_GroupOffsets(t *testing.T) {
+	t.Parallel()
+	root := &lex.Record{
+		Name: "root",
+		Typ:  reflect.Struct,
+		Children: []*lex.Record{
+			{Name: "HEADER", Typ: reflect.String, Length: 2},
+			{Name: "OUTER", Typ: reflect.Struct, Length: 7, Children: []*lex.Record{
+				{Name: "FLAG", Typ: reflect.Uint, Length: 1},
+				{Name: "INNER", Typ: reflect.Struct, Length: 6, Children: []*lex.Record{
+					{Name: "ITEM", Typ: reflect.String, Length: 2, Occurs: 3},
+				}},
+			}},
+			{Name: "NEXT", Typ: reflect.Struct, Length: 4, Children: []*lex.Record{
+				{Name: "TAIL", Typ: reflect.String, Length: 4},
+			}},
+		},
+	}
+	var b bytes.Buffer
+	require.NoError(t, Copybook().Execute(&b, struct {
+		Package string
+		Root    *lex.Record
+	}{"demo", root}))
+	src, err := format.Source(b.Bytes())
+	require.NoError(t, err)
+
+	// Tags are relative to each struct, but comments refer to the whole copybook.
+	lines := strings.Split(string(src), "\n")
+	for i, line := range lines {
+		lines[i] = strings.Join(strings.Fields(line), " ")
+	}
+	require.Contains(t, lines, "HEADER string `pic:\"1,2\"` // start:1 end:2")
+	require.Contains(t, lines, "OUTER OUTER `pic:\"3,9\"` // start:3 end:9")
+	require.Contains(t, lines, "FLAG uint `pic:\"1,1\"` // start:3 end:3")
+	require.Contains(t, lines, "INNER INNER `pic:\"2,7\"` // start:4 end:9")
+	require.Contains(t, lines, "ITEM []string `pic:\"1,6,3\"` // start:4 end:9")
+	require.Contains(t, lines, "NEXT NEXT `pic:\"10,13\"` // start:10 end:13")
+	require.Contains(t, lines, "TAIL string `pic:\"1,4\"` // start:10 end:13")
+}
+
+func TestCopybookTemplate_GroupWithoutFields(t *testing.T) {
+	t.Parallel()
+	ts := newTemplateState()
+	require.Empty(t, ts.constructStruct(&lex.Record{Name: "EMPTY", Typ: reflect.Struct}))
+	require.Equal(t, " // start:1 end:2", ts.generateIndexComment(2, 0))
 }

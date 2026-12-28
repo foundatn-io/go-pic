@@ -91,7 +91,7 @@ copybook
 
 </details>
 
-When using `gopic` for struct generation, additional, non-functional values are tagged to the PIC tags, for legibility's sake. 
+Generated `pic` tags use offsets relative to the containing struct. The `start` and `end` comments show one-based, inclusive byte positions in the entire copybook. A group spans its children's bytes, so nesting groups does not shift the positions of later fields.
 
 For example, the example copybook clauses:
 

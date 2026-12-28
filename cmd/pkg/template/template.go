@@ -23,14 +23,14 @@ var specialCharsRegexp = regexp.MustCompile("[^a-zA-Z0-9]+")
 
 // state holds the state of the template.
 type state struct {
-	newStartPosition   int
-	newEndPosition     int
-	savedStartPosition int
-	savedEndPosition   int
-	cursor             int
-	structs            []string
+	newStartPosition int
+	newEndPosition   int
+	cursor           int
+	structs          []string
 }
 
+// Copybook creates a template with struct-relative PIC tags and one-based,
+// inclusive byte offsets in the copybook comments.
 func Copybook() *template.Template {
 	ts := newTemplateState()
 	return ts.createParsedTemplate()
@@ -39,12 +39,10 @@ func Copybook() *template.Template {
 // newTemplateState creates a new state.
 func newTemplateState() *state {
 	return &state{
-		newStartPosition:   1,
-		newEndPosition:     1,
-		savedStartPosition: 1,
-		savedEndPosition:   1,
-		cursor:             1,
-		structs:            make([]string, 0),
+		newStartPosition: 1,
+		newEndPosition:   1,
+		cursor:           1,
+		structs:          make([]string, 0),
 	}
 }
 
@@ -77,16 +75,7 @@ func (ts *state) generatePicTag(length int, elemCount int) string {
 	return "`" + fmt.Sprintf("pic:\"%d,%d\"", start, end) + "`"
 }
 
-// generateIndexComment generates a comment for the index.
-// FIXME: (pgmitche) index comments are being over-calculated now,
-// due to struct support.
-// e.g. DUMMYGROUP1's length of 63 is being calculated 3x to 1+189
-// so DUMMYGROUP3 now starts at 201, instead of 64
-//
-//	type root struct {
-//		DUMMYGROUP1 DUMMYGROUP1 `pic:"63"`  // start:1 end:63
-//		DUMMYGROUP3 DUMMYGROUP3 `pic:"201"` // start:190 end:390
-//	}
+// generateIndexComment advances the copybook cursor only for elementary fields.
 func (ts *state) generateIndexComment(length int, elemCount int) string {
 	size := ts.calculateElementSize(length, elemCount)
 	s := ts.cursor
@@ -104,18 +93,21 @@ func (ts *state) calculateElementSize(length int, elemCount int) int {
 	return size
 }
 
-// constructStruct builds a struct from a record.
+// constructStruct renders a group and returns the range consumed by its children.
 func (ts *state) constructStruct(r *lex.Record) string {
-	ts.savedStartPosition = ts.newStartPosition
-	ts.savedEndPosition = ts.newEndPosition
+	// Keep the parent's tag positions local to this level of recursion.
+	parentStart, parentEnd := ts.newStartPosition, ts.newEndPosition
+	start := ts.cursor
 	b := bytes.Buffer{}
 	if err := ts.createStructTemplate().Execute(&b, r); err != nil {
 		panic(fmt.Errorf("execute struct templte: %w", err))
 	}
 	ts.structs = append(ts.structs, b.String())
-	ts.newStartPosition = ts.savedStartPosition
-	ts.newEndPosition = ts.savedEndPosition
-	return ""
+	ts.newStartPosition, ts.newEndPosition = parentStart, parentEnd
+	if ts.cursor == start {
+		return ""
+	}
+	return fmt.Sprintf(" // start:%d end:%d", start, ts.cursor-1)
 }
 
 // retrieveStructs returns the structs.
@@ -134,11 +126,11 @@ func (ts *state) createStructTemplate() *template.Template {
 // {{ sanitiseName .Name }} contains a representation of the nested group {{ .Name }}
 type {{ sanitiseName .Name }} struct {
 	{{- range $element := .Children}}
+		{{ sanitiseName $element.Name }} {{ translateToGoType $element }} {{ generatePicTag $element.Length $element.Occurs }}
 		{{- if checkIfStruct $element }}
-			{{ sanitiseName $element.Name }} {{ translateToGoType $element -}} {{ generatePicTag $element.Length $element.Occurs}}
-            {{- constructStruct $element }}
+			{{- constructStruct $element }}
 		{{- else }}
-			{{ sanitiseName $element.Name }} {{ translateToGoType $element }} {{ generatePicTag $element.Length $element.Occurs}} {{ generateIndexComment $element.Length $element.Occurs -}}
+			{{- generateIndexComment $element.Length $element.Occurs }}
 		{{- end }}
 	{{- end }}
 }`)
@@ -165,11 +157,11 @@ package {{ .Package }}
 // {{ .Root.Name }} contains a representation of your provided Copybook
 type {{ .Root.Name }} struct {
 	{{- range $element := .Root.Children}}
+		{{ sanitiseName $element.Name }} {{ translateToGoType $element }} {{ generatePicTag $element.Length $element.Occurs }}
 		{{- if checkIfStruct $element }}
-			{{- sanitiseName $element.Name }} {{ translateToGoType $element }} {{ generatePicTag $element.Length $element.Occurs}}
 			{{- constructStruct $element }}
-  		{{ else }}
-			{{ sanitiseName $element.Name }} {{ translateToGoType $element }} {{ generatePicTag $element.Length $element.Occurs}}{{ generateIndexComment $element.Length $element.Occurs -}}
+		{{- else }}
+			{{- generateIndexComment $element.Length $element.Occurs }}
 		{{- end }}
 	{{- end }}
 }
